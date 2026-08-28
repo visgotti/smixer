@@ -1,0 +1,24 @@
+{
+  "configurations": [
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:mixersound}",
+      "name": "Debug smixer",
+      "target": "smixer",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug smixer"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:mixersound}",
+      "name": "Release smixer",
+      "target": "smixer",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release smixer"
+    }
+  ]
+}
