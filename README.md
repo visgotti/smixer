@@ -114,8 +114,9 @@ tried: one tap for all or one each, muted or not, with one mixing device or seve
 left at 100% are not tapped, and the same test never got the service stuck with those.
 
 `guard/` holds a small system service that looks every 30 seconds and restarts the sound
-service when it is stuck, or when it has stopped answering. It waits for a quiet moment, but
-never past 250 MB. Sound drops out for a moment.
+service when it is stuck, or when it has stopped answering. It lets a stuck one wait for a
+quiet moment, but never past 250 MB. A restart that brings no answer is not repeated. Sound
+drops out for a moment.
 
 ```sh
 sudo ./guard/install.sh         # install or update it

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests sound-guard's own functions against real processes:  ./guard/test.sh
-# Only the text of `pmset -g assertions` is written here, in the form macOS 26.3 prints it.
+# Written here are only the text of `pmset -g assertions`, in the form macOS 26.3 prints it, the size `top` prints, and
+# for the whole looks at the end a note in place of the restart.
 cd "$(dirname "$0")" || exit 1
 . ./sound-guard
 
@@ -19,11 +20,11 @@ sleep 60 & playing=$!
 bash -c 'exec -a /Applications/smixer.app/Contents/MacOS/smixer sleep 60' & mixer=$!
 true & ended=$!; wait "$ended"
 # A parent that never collects its child: the child ends at once and stays a zombie.
-coproc_file=$(mktemp -t sound-guard-test) # volatile-ok: one id, read back two lines below
-perl -e '$c = fork // die; exit 0 unless $c; open F, ">", shift; print F $c; close F; sleep 60' "$coproc_file" & parent=$!
-until [ -s "$coproc_file" ]; do sleep 0.1; done
-zombie=$(cat "$coproc_file"); rm -f "$coproc_file"
-trap 'kill "$playing" "$mixer" "$parent" 2>/dev/null' EXIT
+notes=$(mktemp -d -t sound-guard-test) # volatile-ok: removed as the tests end
+perl -e '$c = fork // die; exit 0 unless $c; open F, ">", shift; print F $c; close F; sleep 60' "$notes/zombie" & parent=$!
+until [ -s "$notes/zombie" ]; do sleep 0.1; done
+zombie=$(cat "$notes/zombie")
+trap 'kill "$playing" "$mixer" "$parent" 2>/dev/null; rm -rf "$notes"' EXIT
 sleep 0.3
 
 # Whose streams count: the sound service's, each program once, and nobody else's assertions.
@@ -66,6 +67,48 @@ is '9216K' 9     "$(echo '9216K-' | megabytes)"
 is 'nobody listening'            restart "$(decide ' ' 30)"
 is 'somebody listening, small'   wait    "$(decide ' 501 ' 249)"
 is 'somebody listening, at 250'  restart "$(decide ' 501 ' 250)"
+
+# Whole looks, as launchd starts them every 30 seconds, at the service this Mac is running.
+service=$(pgrep -x coreaudiod | head -1)
+TRIED=$notes/tried LOG=$notes/log
+pmset() { cat "$notes/streams"; }
+top() { echo '98M+'; }
+restart() { echo "$1" >> "$notes/restarts"; }
+restarts() { wc -l < "$notes/restarts" | tr -d ' '; }
+answering() { (ASK_SOUND=(true); main "$@"); }
+hanging() { (ASK_SOUND=(sleep 61); ASK_OTHER=(true); main "$@"); }
+: > "$notes/streams"; : > "$notes/restarts"; : > "$LOG"
+
+answering
+is 'healthy: left alone' 0 "$(restarts)"
+is 'hung, seen by hand' 'hung: it answers no program, at 98 MB, would restart' "$(hanging --check)"
+is 'seeing it by hand restarts nothing' 0 "$(restarts)"
+hanging
+is 'hung: that very service is restarted' "$service" "$(cat "$notes/restarts")"
+hanging
+is 'no answer after that restart: not cut off again' 1 "$(restarts)"
+is 'and it says so' 'hung: it answers no program, not even after a restart, at 98 MB, would leave' "$(hanging --check)"
+answering --check > /dev/null
+hanging
+is 'an answer heard by hand changes nothing' 1 "$(restarts)"
+answering
+hanging
+is 'hung again after an answer: restarted again' 2 "$(restarts)"
+
+answering
+stream 186 coreaudiod "$ended" > "$notes/streams"
+answering
+is 'stuck with nobody listening: restarted' 3 "$(restarts)"
+stream 186 coreaudiod "$playing" >> "$notes/streams"
+answering
+is 'stuck with somebody listening: waits' 3 "$(restarts)"
+
+is 'the log' "restarted the sound service, which was hung: it answers no program, at 98 MB
+the sound service answers again
+restarted the sound service, which was hung: it answers no program, at 98 MB
+the sound service answers again
+restarted the sound service, which was stuck: ended programs still hold a stream: $ended (playing now:), at 98 MB" \
+   "$(cut -d' ' -f3- "$LOG")"
 
 echo "$((ran - failed)) of $ran passed"
 [ "$failed" = 0 ]

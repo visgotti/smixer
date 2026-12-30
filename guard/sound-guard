@@ -22,6 +22,8 @@ LOG=/Library/Logs/sound-guard.log
 SAMPLE=/Library/Logs/sound-guard.sample.txt
 # A healthy service holds 20 to 40 MB. A stuck one waits for a quiet moment only until it has reached this.
 LIMIT_MB=250
+# There from a restart for a hang until the service has answered. macOS empties /var/run when the Mac starts.
+TRIED=/var/run/com.visgotti.sound-guard.tried
 
 # A question for the sound service, and one as heavy that has nothing to do with sound.
 ASK_SOUND=(osascript -e 'get volume settings')
@@ -97,6 +99,10 @@ decide() {
   if [ -z "${1// /}" ] || [ "$2" -ge "$LIMIT_MB" ]; then echo restart; else echo wait; fi
 }
 
+note() {
+  echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
+}
+
 restart() { # the service's id
   local sampling
   sample "$1" 1 -file "$SAMPLE" > /dev/null 2>&1 & sampling=$!
@@ -115,7 +121,13 @@ main() {
 
   if ! answers && ! answers; then
     found="hung: it answers no program"
+    # A restart that brought no answer is not repeated: it would cut the sound off every minute, for nothing.
+    [ ! -e "$TRIED" ] || { found="$found, not even after a restart"; verdict=leave; }
   else
+    if [ "${1:-}" != --check ] && [ -e "$TRIED" ]; then
+      rm -f "$TRIED"
+      note "the sound service answers again"
+    fi
     look < <(pmset -g assertions | stream_owners)
     if [ "$GONE" != ' ' ]; then
       # One sighting can be a program that ended this very moment, so look again.
@@ -137,8 +149,10 @@ main() {
     exit 1
   fi
   [ "$verdict" = restart ] || exit 0
+  # Before the restart, and no restart without it, so that nothing that goes wrong here can make it a loop.
+  [ "$stuck" != ' ' ] || touch "$TRIED" || exit 1
   restart "$service"
-  echo "$(date '+%Y-%m-%d %H:%M:%S') restarted the sound service, which was $found, at $size MB" >> "$LOG"
+  note "restarted the sound service, which was $found, at $size MB"
 }
 
 # Sourced by test.sh, which calls the functions above; run otherwise.
