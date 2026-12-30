@@ -11,6 +11,9 @@ enum Launcher {
         if CommandLine.arguments.contains("--presettest") {
             PresetTest.run()
         }
+        if CommandLine.arguments.contains("--rescuetest") {
+            RescueTest.run()
+        }
         if CommandLine.arguments.contains("--dump") {
             ProcessDump.run()
         }

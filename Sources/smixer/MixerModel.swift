@@ -48,6 +48,7 @@ final class MixerModel: ObservableObject {
     static let shared = MixerModel()
 
     private let engine = MixerEngine()
+    private let rescue = SoundServiceRescue()
     private var settings: [String: StoredSetting] = [:]
     private var lastPlaying: [String: Date] = [:]
     /// Last identity seen for each key, so an adjusted app keeps its name and icon
@@ -166,6 +167,8 @@ final class MixerModel: ObservableObject {
     // MARK: - Refresh
 
     func refresh() {
+        rescue.look()
+
         outputDeviceName = CoreAudioSystem.name(of: CoreAudioSystem.defaultOutputDeviceID) ?? "Unknown output"
 
         let processes: [AudioProcessInfo]

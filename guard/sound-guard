@@ -2,9 +2,10 @@
 # sound-guard: restarts macOS's sound service when it is stuck or hung. macOS starts it again by itself.
 #
 # Stuck: coreaudiod normally drops a program's stream within half a second of the program ending. When two or more
-# programs that smixer has tapped end in the same instant it can stop doing that, for them and for every program that
+# programs that smixer has tapped end at about the same time it can stop doing that, for them and for every program that
 # ends later. It then files an error report for each of them on every audio cycle and grows by tens of megabytes a
-# minute (38 GB and seven cores on 2026-12-30).
+# minute (38 GB and seven cores on 2026-12-30). smixer frees the service by itself where it can, and its
+# SoundServiceRescue.swift says why this happens; a restart here is for what is left.
 #
 # Hung: it answers nobody, nothing plays, and every program that asks it something waits for good. One cause is known.
 # At each restart of the service macOS's AirPlay helper registers with it twice as often as the time before (8, 16, 32
@@ -103,10 +104,13 @@ note() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
 }
 
-restart() { # the service's id
+picture() { # the service's id
   local sampling
   sample "$1" 1 -file "$SAMPLE" > /dev/null 2>&1 & sampling=$!
   ended_within "$sampling" 60 || kill -9 "$sampling"
+}
+
+restart() { # the service's id
   # The helper first, so that it is a new one, with its count at nothing, that finds the new service.
   killall AirPlayXPCHelper
   killall coreaudiod
@@ -149,8 +153,15 @@ main() {
     exit 1
   fi
   [ "$verdict" = restart ] || exit 0
-  # Before the restart, and no restart without it, so that nothing that goes wrong here can make it a loop.
-  [ "$stuck" != ' ' ] || touch "$TRIED" || exit 1
+  picture "$service"
+  if [ "$stuck" != ' ' ]; then
+    # The picture can take a minute on a busy Mac, and smixer frees a stuck service by itself.
+    look < <(pmset -g assertions | stream_owners)
+    [ "$(in_both "$stuck" "$GONE")" != ' ' ] || exit 0
+  else
+    # Before the restart, and no restart without it, so that nothing that goes wrong here can make it a loop.
+    touch "$TRIED" || exit 1
+  fi
   restart "$service"
   note "restarted the sound service, which was $found, at $size MB"
 }

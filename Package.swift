@@ -13,6 +13,12 @@ let package = Package(
                 // keeps the realtime paths free of actor-hop instrumentation.
                 .swiftLanguageMode(.v5)
             ]
+        ),
+        .testTarget(
+            name: "smixerTests",
+            dependencies: ["smixer"],
+            path: "Tests/smixerTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )

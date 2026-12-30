@@ -191,7 +191,7 @@ enum PresetTest {
     }
 
     /// A plain 30s 440 Hz WAV, so the test has a deterministic signal to measure.
-    private static func generateTone() -> URL {
+    static func generateTone() -> URL {
         let sampleRate = 44_100, seconds = 30, channels = 1, bitsPerSample = 16
         let frames = sampleRate * seconds
         let dataBytes = frames * channels * bitsPerSample / 8
@@ -215,6 +215,137 @@ enum PresetTest {
         let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("smixer-tone.wav")
         try? data.write(to: url)
         return url
+    }
+}
+
+/// `smixer.app/Contents/MacOS/smixer --rescuetest [rescues]`
+///
+/// Gets macOS's sound service stuck on purpose and shows that `SoundServiceRescue` frees it.
+/// Three quiet players, tapped by the real engine, are ended in the same instant, round after
+/// round, while the rescue looks once a second as it does in the app. Sound drops out for a
+/// moment at each rescue. Needs quiet around it. Worth running after a macOS update.
+enum RescueTest {
+    private static let rounds = 100
+
+    static func run() -> Never {
+        setlinebuf(stdout) // it can take minutes, and into a file nothing would show until the end
+        let wanted = CommandLine.arguments.compactMap(Int.init).first ?? 1
+        print("smixer rescue test: until \(wanted) rescue(s), at most \(rounds) rounds")
+        // The rescue waits for others to stop, so with music on this would only show that it waits.
+        let others = SoundStream.held().filter { !hasEnded($0.pid) }
+        guard others.isEmpty else {
+            print("  stop what is playing first: \(others.map { "pid \($0.pid)" }.joined(separator: ", "))")
+            exit(2)
+        }
+        let tone = PresetTest.generateTone()
+
+        return MainActor.assumeIsolated {
+            let engine = MixerEngine()
+            let rescue = SoundServiceRescue()
+            let output = CoreAudioSystem.defaultOutputDeviceID
+            let rate = sampleRate(of: output)
+            var rescued = 0
+
+            for round in 1...rounds where rescued < wanted {
+                let players = (0..<3).map { _ in startPlayer(tone) }
+                let ids = Set(players.map(\.processIdentifier))
+                func endPlayers() { ids.forEach { kill($0, SIGKILL) } }
+
+                // Only a player that is heard through its tap can bring the service into trouble.
+                var playing: [AudioProcessInfo] = []
+                let started = wait(20) {
+                    playing = ((try? AudioProcessMonitor.snapshot()) ?? [])
+                        .filter { ids.contains($0.pid) && $0.isPlayingOutput }
+                    return playing.count == ids.count
+                }
+                if started {
+                    engine.rebuild(requests: playing.map {
+                        .init(key: "\($0.pid)", processObjectIDs: [$0.objectID], gain: 0.5)
+                    })
+                }
+                var heard = Set<pid_t>()
+                let tapped = started && wait(20) {
+                    for id in ids where engine.drainPeak(forKey: "\(id)") > 0 { heard.insert(id) }
+                    return heard == ids
+                }
+                guard tapped else {
+                    print("  round \(round) does not count: \(engine.lastError ?? "a player was not heard")")
+                    endPlayers()
+                    engine.teardown()
+                    continue
+                }
+
+                let service = soundServiceID(), pausesBefore = rescue.pauses
+                endPlayers()
+                let ended = Date()
+                var free = false
+                while !free && Date().timeIntervalSince(ended) < RescuePolicy.courtesy + 30 {
+                    rescue.look()
+                    spin(1)
+                    free = !SoundStream.held().contains { ids.contains($0.pid) }
+                }
+                let seconds = String(format: "%.0f", Date().timeIntervalSince(ended))
+                engine.teardown()
+
+                guard soundServiceID() == service else {
+                    print("  round \(round) does not count: something else restarted the sound service")
+                    continue
+                }
+                guard free else {
+                    print("  FAIL: round \(round): still stuck after \(seconds) s and \(rescue.pauses - pausesBefore) pause(s)")
+                    exit(1)
+                }
+                guard sampleRate(of: output) == rate else {
+                    print("  FAIL: the output was left at \(sampleRate(of: output)) instead of \(rate)")
+                    exit(1)
+                }
+                if rescue.pauses > pausesBefore {
+                    rescued += 1
+                    print("  OK: round \(round): the service was stuck, and free again \(seconds) s after the programs ended")
+                }
+            }
+
+            guard rescued >= wanted else {
+                print("  nothing proven: the service got stuck \(rescued) time(s) in \(rounds) rounds")
+                exit(2)
+            }
+            print("  OK: \(rescued) of \(rescued) freed without restarting the service")
+            exit(0)
+        }
+    }
+
+    private static func startPlayer(_ tone: URL) -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+        process.arguments = ["-v", "0.001", tone.path]
+        try? process.run()
+        return process
+    }
+
+    private static func spin(_ seconds: Double) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    private static func wait(_ seconds: Double, until condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            guard Date() < deadline else { return false }
+            spin(0.1)
+        }
+        return true
+    }
+
+    private static func sampleRate(of device: AudioObjectID) -> Float64 {
+        (try? device.read(caAddress(kAudioDevicePropertyNominalSampleRate), as: Float64.self)) ?? 0
+    }
+
+    private static func soundServiceID() -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        process.arguments = ["-x", "coreaudiod"]
+        process.standardOutput = pipe
+        try? process.run()
+        return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     }
 }
 

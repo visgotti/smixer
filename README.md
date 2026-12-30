@@ -103,20 +103,30 @@ path. An app only enters the mixer when you actually move its slider or mute it.
   app silent. smixer tears down on quit and on SIGINT/SIGTERM, and sweeps stray
   aggregate devices and taps from a previous run at launch.
 
-## When sound or the whole Mac slows down: sound-guard
+## When sound or the whole Mac slows down
 
-macOS's sound service, `coreaudiod`, has a bug that tapping apps brings out. When two or
-more apps that smixer has adjusted **end in the same instant** (a test run closing its
-browsers, say), the service can stop cleaning up after apps that end. Its memory and CPU use
-then grow until the Mac crawls: 38 GB and seven cores after one night. Only a restart of the
-service clears it. On macOS 26.3 it happened with every way of tapping single apps that was
-tried: one tap for all or one each, muted or not, with one mixing device or several. Apps
-left at 100% are not tapped, and the same test never got the service stuck with those.
+macOS's sound service, `coreaudiod`, has a bug that tapping apps brings out. When apps that
+smixer has adjusted **end at about the same time** (a test run closing its browsers, say), the
+service can get stuck. It stops cleaning up after apps that end, and its memory and CPU use
+grow until the Mac crawls: 38 GB and seven cores after one night. On macOS 26.3 it happened
+with every way of tapping single apps that was tried. Apps left at 100% are not tapped, and
+the same test never got the service stuck with those.
 
-`guard/` holds a small system service that looks every 30 seconds and restarts the sound
-service when it is stuck, or when it has stopped answering. It lets a stuck one wait for a
-quiet moment, but never past 250 MB. A restart that brings no answer is not repeated. Sound
-drops out for a moment.
+**smixer frees it by itself.** Once a second it looks for apps that have ended but still hold
+a sound stream. When one has for five seconds, smixer changes the output device's sample rate
+and changes it back. That stops the device for a moment and lets the service finish. It costs
+two gaps of about a tenth of a second, so while something else is playing smixer waits up to a
+minute for quiet. `SoundServiceRescue.swift` says what the service is stuck on, and this says
+how often it was needed:
+
+```sh
+/usr/bin/log show --last 1d --predicate 'subsystem == "com.visgotti.smixer" && category == "rescue"'
+```
+
+**sound-guard is for what is left:** an output device that has only one sample rate, and a
+service that no longer answers at all. It is a small system service that looks every 30 seconds
+and restarts the sound service. It lets a stuck one wait for a quiet moment, but never past
+250 MB. A restart that brings no answer is not repeated. Sound drops out for some seconds.
 
 ```sh
 sudo ./guard/install.sh         # install or update it
@@ -152,6 +162,21 @@ when it plays again — with no further input:
 ```sh
 ./dist/smixer.app/Contents/MacOS/smixer --presettest
 ./dist/smixer.app/Contents/MacOS/smixer --dump        # what the HAL reports
+```
+
+A third one gets macOS's sound service stuck on purpose and shows that smixer frees it, here
+three times. Run it with nothing playing, and again after a macOS update. `open` starts it, so
+that it has smixer's own permission to hear other apps:
+
+```sh
+open -n -W --stdout "$PWD/dist/rescue.txt" dist/smixer.app --args --rescuetest 3
+cat dist/rescue.txt
+```
+
+The unit tests need no sound at all:
+
+```sh
+swift test
 ```
 
 ```
@@ -230,8 +255,9 @@ in that command. Process taps keep working under it — no extra entitlement is 
 | `Sources/smixer/AudioProcessMonitor.swift` | Enumerating and naming audio processes |
 | `Sources/smixer/MixerModel.swift` | App state, persistence, rebuild policy |
 | `Sources/smixer/MixerView.swift` | Menu bar panel |
+| `Sources/smixer/SoundServiceRescue.swift` | Frees a stuck macOS sound service |
 | `Sources/smixer/SelfTest.swift` | `--selftest` verification path |
 | `Resources/Info.plist` | Bundle identity and the audio permission string |
-| `guard/` | sound-guard, which restarts a stuck macOS sound service |
+| `guard/` | sound-guard, which restarts a sound service that smixer cannot free |
 | `build.sh` | Builds and signs `dist/smixer.app` |
 | `package-dmg.sh` | Wraps the app in a drag-to-Applications `.dmg` |

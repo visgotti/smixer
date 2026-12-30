@@ -128,6 +128,17 @@ enum CoreAudioSystem {
                                         as: AudioObjectID.self)) ?? .unknown
     }
 
+    static func device(uid: String) -> AudioObjectID? {
+        var address = caAddress(kAudioHardwarePropertyTranslateUIDToDevice)
+        var name = uid as CFString
+        var device = AudioObjectID.unknown
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        let status = withUnsafeMutablePointer(to: &name) {
+            AudioObjectGetPropertyData(.system, &address, UInt32(MemoryLayout<CFString>.size), $0, &size, &device)
+        }
+        return status == noErr && device.isValid ? device : nil
+    }
+
     static func uid(of device: AudioObjectID) -> String? {
         guard device.isValid else { return nil }
         return (try? device.readString(caAddress(kAudioDevicePropertyDeviceUID))) ?? nil

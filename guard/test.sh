@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests sound-guard's own functions against real processes:  ./guard/test.sh
 # Written here are only the text of `pmset -g assertions`, in the form macOS 26.3 prints it, the size `top` prints, and
-# for the whole looks at the end a note in place of the restart.
+# for the whole looks at the end nothing in place of the picture and a note in place of the restart.
 cd "$(dirname "$0")" || exit 1
 . ./sound-guard
 
@@ -73,6 +73,7 @@ service=$(pgrep -x coreaudiod | head -1)
 TRIED=$notes/tried LOG=$notes/log
 pmset() { cat "$notes/streams"; }
 top() { echo '98M+'; }
+picture() { :; }
 restart() { echo "$1" >> "$notes/restarts"; }
 restarts() { wc -l < "$notes/restarts" | tr -d ' '; }
 answering() { (ASK_SOUND=(true); main "$@"); }
@@ -102,6 +103,9 @@ is 'stuck with nobody listening: restarted' 3 "$(restarts)"
 stream 186 coreaudiod "$playing" >> "$notes/streams"
 answering
 is 'stuck with somebody listening: waits' 3 "$(restarts)"
+stream 186 coreaudiod "$ended" > "$notes/streams"
+(picture() { : > "$notes/streams"; }; answering)
+is 'freed by smixer while the picture was taken: left alone' 3 "$(restarts)"
 
 is 'the log' "restarted the sound service, which was hung: it answers no program, at 98 MB
 the sound service answers again
