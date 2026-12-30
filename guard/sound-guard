@@ -1,0 +1,98 @@
+#!/bin/bash
+# sound-guard: restarts macOS's sound service when it has stopped cleaning up after programs that ended.
+#
+# coreaudiod normally drops a program's stream within half a second of the program ending. Once it has missed one it
+# misses every later one: it goes on serving each program that ends while playing, files an error report for each of
+# them on every audio cycle, and grows by tens of megabytes a minute (38 GB and seven cores on 2026-12-30). Nothing
+# but a restart clears that, and macOS starts the service again by itself.
+#
+#   sound-guard           look, and restart the service if it is stuck (launchd runs this as root)
+#   sound-guard --check   look and say what it found, change nothing
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+LOG=/Library/Logs/sound-guard.log
+# A healthy service holds 20 to 40 MB. A stuck one waits for a quiet moment only until it has reached this.
+LIMIT_MB=250
+
+# The programs the service holds a stream for, one id a line, from `pmset -g assertions` on stdin.
+stream_owners() {
+  awk '/\(coreaudiod\):/ { ours = 1; next }
+       ours && /Created for PID:/ { id = $NF; gsub(/[^0-9]/, "", id); print id }
+       { ours = 0 }' | sort -un
+}
+
+# A zombie counts as gone: it has ended and only waits for its parent.
+gone() {
+  case "$(ps -o stat= -p "$1" 2>/dev/null)" in ''|Z*) return 0 ;; *) return 1 ;; esac
+}
+
+# smixer's own stream only passes on what other programs play, so by itself it is not somebody listening.
+is_mixer() {
+  case "$(ps -o comm= -p "$1" 2>/dev/null)" in */smixer) return 0 ;; *) return 1 ;; esac
+}
+
+# Splits the ids on stdin into GONE and PLAYING, each " id id ".
+look() {
+  GONE=' '; PLAYING=' '
+  local id
+  while read -r id; do
+    if gone "$id"; then GONE="$GONE$id "
+    elif ! is_mixer "$id"; then PLAYING="$PLAYING$id "
+    fi
+  done
+}
+
+# The ids present in both lists.
+in_both() {
+  local id both=' '
+  for id in $1; do case "$2" in *" $id "*) both="$both$id " ;; esac; done
+  echo "$both"
+}
+
+# "98M+", "1536K", "38G" as whole megabytes.
+megabytes() {
+  awk '{ n = $1 + 0; if ($1 ~ /G/) n *= 1024; else if ($1 ~ /K/) n /= 1024; else if ($1 ~ /B/) n /= 1048576; printf "%d\n", n }'
+}
+
+# restart now, or wait for a quiet moment? $1 the programs playing, $2 the service's size in MB
+decide() {
+  if [ -z "${1// /}" ] || [ "$2" -ge "$LIMIT_MB" ]; then echo restart; else echo wait; fi
+}
+
+main() {
+  local service first stuck size verdict
+  service=$(pgrep -x coreaudiod | head -1)
+  [ -n "$service" ] || exit 0
+
+  look < <(pmset -g assertions | stream_owners)
+  if [ "$GONE" != ' ' ]; then
+    # One sighting can be a program that ended this very moment, so look again.
+    first=$GONE; sleep 5
+    look < <(pmset -g assertions | stream_owners)
+    stuck=$(in_both "$first" "$GONE")
+  else
+    stuck=' '
+  fi
+
+  if [ "$stuck" = ' ' ]; then
+    [ "${1:-}" = --check ] && echo "healthy: no ended program holds a stream (playing now:${PLAYING% })"
+    exit 0
+  fi
+
+  size=$(top -l 1 -pid "$service" -stats mem | tail -1 | megabytes)
+  verdict=$(decide "$PLAYING" "$size")
+  if [ "${1:-}" = --check ]; then
+    echo "stuck: $(echo $stuck | wc -w | tr -d ' ') ended programs still hold a stream, the service is at $size MB, would $verdict (playing now:${PLAYING% })"
+    exit 1
+  fi
+  [ "$verdict" = restart ] || exit 0
+
+  killall coreaudiod
+  sleep 5
+  [ "$(pgrep -x coreaudiod | head -1)" = "$service" ] && killall -9 coreaudiod
+  echo "$(date '+%Y-%m-%d %H:%M:%S') restarted the sound service: $size MB, still serving$stuck(ended); playing at the time:${PLAYING% }" >> "$LOG"
+}
+
+# Sourced by test.sh, which calls the functions above; run otherwise.
+[ "${BASH_SOURCE[0]}" = "$0" ] && main "$@"
