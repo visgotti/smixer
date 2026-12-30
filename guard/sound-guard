@@ -1,12 +1,16 @@
 #!/bin/bash
-# sound-guard: restarts macOS's sound service when it has stopped cleaning up after programs that ended.
+# sound-guard: restarts macOS's sound service when it is stuck or hung. macOS starts it again by itself.
 #
-# coreaudiod normally drops a program's stream within half a second of the program ending. Once it has missed one it
-# misses every later one: it goes on serving each program that ends while playing, files an error report for each of
-# them on every audio cycle, and grows by tens of megabytes a minute (38 GB and seven cores on 2026-12-30). Nothing
-# but a restart clears that, and macOS starts the service again by itself.
+# Stuck: coreaudiod normally drops a program's stream within half a second of the program ending. When two or more
+# programs that smixer has tapped end in the same instant it can stop doing that, for them and for every program that
+# ends later. It then files an error report for each of them on every audio cycle and grows by tens of megabytes a
+# minute (38 GB and seven cores on 2026-12-30).
 #
-#   sound-guard           look, and restart the service if it is stuck (launchd runs this as root)
+# Hung: it answers nobody, nothing plays, and every program that asks it something waits for good. One cause is known.
+# At each restart of the service macOS's AirPlay helper registers with it twice as often as the time before (8, 16, 32
+# and so on up to thousands, 2026-12-30), until the service drowns in it. So a restart here restarts the helper too.
+#
+#   sound-guard           look, and restart the service if it is stuck or hung (launchd runs this as root)
 #   sound-guard --check   look and say what it found, change nothing
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -14,8 +18,16 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
 
 LOG=/Library/Logs/sound-guard.log
+# What the service was doing at the last restart, for a report to Apple.
+SAMPLE=/Library/Logs/sound-guard.sample.txt
 # A healthy service holds 20 to 40 MB. A stuck one waits for a quiet moment only until it has reached this.
 LIMIT_MB=250
+
+# A question for the sound service, and one as heavy that has nothing to do with sound.
+ASK_SOUND=(osascript -e 'get volume settings')
+ASK_OTHER=(osascript -e 'return 1')
+# Seconds: for a first answer, for the other question on a busy Mac, and for the sound one after that.
+FIRST=5 OTHER=60 MORE=20
 
 # The programs the service holds a stream for, one id a line, from `pmset -g assertions` on stdin.
 stream_owners() {
@@ -27,6 +39,29 @@ stream_owners() {
 # A zombie counts as gone: it has ended and only waits for its parent.
 gone() {
   case "$(ps -o stat= -p "$1" 2>/dev/null)" in ''|Z*) return 0 ;; *) return 1 ;; esac
+}
+
+# Has the program ended, or does it within $2 seconds?
+ended_within() {
+  local quarters=$(($2 * 4))
+  until gone "$1"; do
+    [ "$quarters" -gt 0 ] || return 1
+    quarters=$((quarters - 1)); sleep 0.25
+  done
+}
+
+# Does the service answer? Not answering counts only once the other question, asked later, has been answered: until
+# then it can be the whole Mac that is slow.
+answers() {
+  local sound other='' hung=0
+  "${ASK_SOUND[@]}" > /dev/null 2>&1 & sound=$!
+  if ! ended_within "$sound" "$FIRST"; then
+    "${ASK_OTHER[@]}" > /dev/null 2>&1 & other=$!
+    ended_within "$other" "$OTHER" && ! ended_within "$sound" "$MORE" && hung=1
+  fi
+  # shellcheck disable=SC2086
+  { kill -9 "$sound" $other; wait "$sound" $other; } 2> /dev/null
+  return "$hung"
 }
 
 # smixer's own stream only passes on what other programs play, so by itself it is not somebody listening.
@@ -62,38 +97,48 @@ decide() {
   if [ -z "${1// /}" ] || [ "$2" -ge "$LIMIT_MB" ]; then echo restart; else echo wait; fi
 }
 
+restart() { # the service's id
+  local sampling
+  sample "$1" 1 -file "$SAMPLE" > /dev/null 2>&1 & sampling=$!
+  ended_within "$sampling" 60 || kill -9 "$sampling"
+  # The helper first, so that it is a new one, with its count at nothing, that finds the new service.
+  killall AirPlayXPCHelper
+  killall coreaudiod
+  sleep 5
+  [ "$(pgrep -x coreaudiod | head -1)" = "$1" ] && killall -9 coreaudiod
+}
+
 main() {
-  local service first stuck size verdict
+  local service size first stuck=' ' found verdict=restart
   service=$(pgrep -x coreaudiod | head -1)
   [ -n "$service" ] || exit 0
 
-  look < <(pmset -g assertions | stream_owners)
-  if [ "$GONE" != ' ' ]; then
-    # One sighting can be a program that ended this very moment, so look again.
-    first=$GONE; sleep 5
-    look < <(pmset -g assertions | stream_owners)
-    stuck=$(in_both "$first" "$GONE")
+  if ! answers && ! answers; then
+    found="hung: it answers no program"
   else
-    stuck=' '
-  fi
-
-  if [ "$stuck" = ' ' ]; then
-    [ "${1:-}" = --check ] && echo "healthy: no ended program holds a stream (playing now:${PLAYING% })"
-    exit 0
+    look < <(pmset -g assertions | stream_owners)
+    if [ "$GONE" != ' ' ]; then
+      # One sighting can be a program that ended this very moment, so look again.
+      first=$GONE; sleep 5
+      look < <(pmset -g assertions | stream_owners)
+      stuck=$(in_both "$first" "$GONE")
+    fi
+    if [ "$stuck" = ' ' ]; then
+      [ "${1:-}" = --check ] && echo "healthy: it answers, and no ended program holds a stream (playing now:${PLAYING% })"
+      exit 0
+    fi
+    found="stuck: ended programs still hold a stream:${stuck% } (playing now:${PLAYING% })"
   fi
 
   size=$(top -l 1 -pid "$service" -stats mem | tail -1 | megabytes)
-  verdict=$(decide "$PLAYING" "$size")
+  [ "$stuck" = ' ' ] || verdict=$(decide "$PLAYING" "$size")
   if [ "${1:-}" = --check ]; then
-    echo "stuck: $(echo $stuck | wc -w | tr -d ' ') ended programs still hold a stream, the service is at $size MB, would $verdict (playing now:${PLAYING% })"
+    echo "$found, at $size MB, would $verdict"
     exit 1
   fi
   [ "$verdict" = restart ] || exit 0
-
-  killall coreaudiod
-  sleep 5
-  [ "$(pgrep -x coreaudiod | head -1)" = "$service" ] && killall -9 coreaudiod
-  echo "$(date '+%Y-%m-%d %H:%M:%S') restarted the sound service: $size MB, still serving$stuck(ended); playing at the time:${PLAYING% }" >> "$LOG"
+  restart "$service"
+  echo "$(date '+%Y-%m-%d %H:%M:%S') restarted the sound service, which was $found, at $size MB" >> "$LOG"
 }
 
 # Sourced by test.sh, which calls the functions above; run otherwise.

@@ -43,6 +43,15 @@ is 'programs playing, without the mixer' " $playing " "$PLAYING"
 look < /dev/null
 is 'nothing gone when nothing is held' ' ' "$GONE"
 
+# Whether the service answers, asked with real commands in place of the two questions and shorter waits.
+FIRST=1 OTHER=2 MORE=1
+says() { if answers; then echo answers; else echo hung; fi; }
+is 'answered at once'                      answers "$(ASK_SOUND=(true);     ASK_OTHER=(false);    says)"
+is 'answered late, on a slow Mac'          answers "$(ASK_SOUND=(sleep 1.6); ASK_OTHER=(true);     says)"
+is 'only the sound question unanswered'    hung    "$(ASK_SOUND=(sleep 61); ASK_OTHER=(true);     says)"
+is 'neither question answered'             answers "$(ASK_SOUND=(sleep 62); ASK_OTHER=(sleep 63); says)"
+is 'no question left running'              ''      "$(pgrep -f '^sleep 6[123]$')"
+
 # Gone in both looks, so a program that ended between them is not a stuck stream.
 is 'seen twice' ' 7 9 ' "$(in_both ' 5 7 9 ' ' 7 9 12 ')"
 is 'a different one each time' ' ' "$(in_both ' 5 ' ' 7 ')"
