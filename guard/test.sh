@@ -31,6 +31,9 @@ text=$(stream 186 coreaudiod 501; stream 186 coreaudiod 19263; stream 186 coreau
        stream 742 bluetoothd 777; printf '   pid 27523(node): [0x1] 10:44:35 NoIdleSleepAssertion named: "Download in progress"  \n')
 is 'the programs the service holds a stream for' $'501\n19263' "$(echo "$text" | stream_owners)"
 is 'no streams at all' '' "$(printf 'Assertion status system-wide:\n' | stream_owners)"
+# pmset cuts long names in the middle of a letter, and awk stops reading at such a byte in a UTF-8 terminal.
+is 'streams listed after a broken letter' 19263 \
+   "$(export LANG=en_US.UTF-8; { printf '   pid 415(WindowServer): "\xe2\x80s Magic Keyboard"\n'; stream 186 coreaudiod 19263; } | stream_owners 2>&1)"
 
 # Who is gone and who is listening.
 is 'the zombie really is one' Z "$(ps -o stat= -p "$zombie" | cut -c1)"

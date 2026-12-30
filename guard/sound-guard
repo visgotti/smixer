@@ -10,6 +10,8 @@
 #   sound-guard --check   look and say what it found, change nothing
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# Byte by byte: a name pmset cut in the middle of a letter must not end awk's reading of the list.
+export LC_ALL=C
 
 LOG=/Library/Logs/sound-guard.log
 # A healthy service holds 20 to 40 MB. A stuck one waits for a quiet moment only until it has reached this.
