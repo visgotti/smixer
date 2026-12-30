@@ -103,6 +103,36 @@ path. An app only enters the mixer when you actually move its slider or mute it.
   app silent. smixer tears down on quit and on SIGINT/SIGTERM, and sweeps stray
   aggregate devices and taps from a previous run at launch.
 
+## When sound or the whole Mac slows down: sound-guard
+
+macOS's sound service, `coreaudiod`, has a bug that tapping apps brings out. When two or
+more apps that smixer has adjusted **end in the same instant** (a test run closing its
+browsers, say), the service can stop cleaning up after apps that end. Its memory and CPU use
+then grow until the Mac crawls: 38 GB and seven cores after one night. Only a restart of the
+service clears it. On macOS 26.3 it happened with every way of tapping single apps that was
+tried: one tap for all or one each, muted or not, with one mixing device or several. Apps
+left at 100% are not tapped, and the same test never got the service stuck with those.
+
+`guard/` holds a small system service that looks every 30 seconds and restarts the sound
+service when it is stuck, or when it has stopped answering. It waits for a quiet moment, but
+never past 250 MB. Sound drops out for a moment.
+
+```sh
+sudo ./guard/install.sh         # install or update it
+./guard/sound-guard --check     # what does it see right now?
+cat /Library/Logs/sound-guard.log
+sudo ./guard/uninstall.sh
+./guard/test.sh                 # its tests
+```
+
+Restarting the service by hand works too, but do it together with macOS's AirPlay helper:
+the helper registers twice as often at every restart, and after about thirteen of them the
+service hangs.
+
+```sh
+sudo killall AirPlayXPCHelper coreaudiod
+```
+
 ## Verifying it
 
 There's a headless self-test that exercises the whole audio path — process
@@ -201,5 +231,6 @@ in that command. Process taps keep working under it — no extra entitlement is 
 | `Sources/smixer/MixerView.swift` | Menu bar panel |
 | `Sources/smixer/SelfTest.swift` | `--selftest` verification path |
 | `Resources/Info.plist` | Bundle identity and the audio permission string |
+| `guard/` | sound-guard, which restarts a stuck macOS sound service |
 | `build.sh` | Builds and signs `dist/smixer.app` |
 | `package-dmg.sh` | Wraps the app in a drag-to-Applications `.dmg` |
